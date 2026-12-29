@@ -112,6 +112,24 @@ def _get_function_signature(function: str) -> tuple[str, str]:
         # function is in format <function_name>, use default version
         return function, None
 
+def _ensure_task(func: Any, action: str) -> None:
+    """Make sure the task of the action exists for the function.
+
+    digitalhub up to 0.16.1 has a private helper for it. From 0.16.2 the helper is gone:
+    the task is read with the public API and created when it is missing.
+    """
+    legacy = getattr(func, "_get_or_create_task", None)
+    if legacy is not None:
+        legacy(action)
+        return
+
+    try:
+        func.get_task(action)
+    except Exception:
+        # no task for the action yet
+        func.new_task(action)
+
+
 def launch(
     launcher: DHLauncher,
     job_overrides: Sequence[Sequence[str]],
@@ -151,10 +169,14 @@ def launch(
     function_name, version = _get_function_signature(function)
     try:
         func = dh.get_function(function_name, project=project_name, entity_id=version)
-        # enforce task 
-        func._get_or_create_task("subtask")
     except Exception as e:
-        raise ValueError(f"Function {function} does not exist in project {project_name}.")
+        raise ValueError(f"Function {function} does not exist in project {project_name}: {e}") from e
+
+    # enforce task: jobs may be launched in parallel, and each run looks the task up
+    try:
+        _ensure_task(func, "subtask")
+    except Exception as e:
+        raise RuntimeError(f"Unable to get or create the subtask task of function {function}: {e}") from e
     
     n_jobs = dhlauncher_config.get("n_jobs", -1)
     max_workers = None if n_jobs == -1 else n_jobs
